@@ -9,6 +9,8 @@
 //   • vertices touching any steep face (road↔wall edges, kerb lips) are frozen → no warping;
 //   • X/Z are never moved → the track can't float or shift sideways.
 // Operates on a THREE.BufferGeometry (up-axis = Y) and returns a smoothed clone; indices kept.
+import * as THREE from 'three'
+
 export const GROUND_DOT = 0.6 // |normal.y| above this = a drivable ground/banking face (not a wall)
 
 export function smoothColliderGeometry(geom, iterations, lambda) {
@@ -68,4 +70,52 @@ export function smoothColliderGeometry(geom, iterations, lambda) {
   for (let i = 0; i < n; i++) dst.setY(i, py[origToU[i]]) // X/Z unchanged
   dst.needsUpdate = true
   return out
+}
+
+// WELD several BufferGeometries into ONE trimesh payload ({verts: Float32Array, indices:
+// Uint32Array}) — road + barriers as a single Rapier body, so touching colliders can't have
+// a seam the chassis tunnels through. Each part gets matrix M then a per-part Y offset
+// (the road is seated with colliderYOffset; barriers keep true visual height).
+// Index buffer is sized from INDEX counts (3 per triangle), never vertex counts — a triangle
+// list usually needs MORE indices than vertices, and typed-array overflows fail silently.
+export function weldColliderGeometry(parts, matrix) {
+  const usable = parts.filter((p) => p?.geom?.attributes?.position)
+  if (!usable.length) return null
+  const v = new THREE.Vector3()
+
+  let totalVerts = 0
+  let totalIdx = 0
+  for (const { geom } of usable) {
+    totalVerts += geom.attributes.position.count
+    totalIdx += geom.index ? geom.index.count : geom.attributes.position.count
+  }
+  const verts = new Float32Array(totalVerts * 3)
+  const indices = new Uint32Array(totalIdx)
+
+  let vi = 0
+  let ii = 0
+  for (const { geom, yOffset } of usable) {
+    const pos = geom.attributes.position
+    const base = vi
+    for (let i = 0; i < pos.count; i++) {
+      v.fromBufferAttribute(pos, i).applyMatrix4(matrix)
+      verts[vi * 3] = v.x
+      verts[vi * 3 + 1] = v.y + yOffset
+      verts[vi * 3 + 2] = v.z
+      vi++
+    }
+    if (geom.index) {
+      for (let i = 0; i < geom.index.count; i++) indices[ii++] = base + geom.index.array[i]
+    } else {
+      for (let i = 0; i < pos.count; i++) indices[ii++] = base + i
+    }
+  }
+
+  for (let i = 0; i < verts.length; i++) {
+    if (!Number.isFinite(verts[i])) {
+      console.error('[REDLINE] NaN in welded collider at float index', i)
+      return null // never hand Rapier NaN — its wasm traps ("unreachable")
+    }
+  }
+  return { verts, indices }
 }

@@ -12,7 +12,7 @@ import { useGame } from '../state/store'
 import { nearest, startPosition, startQuaternion, startYaw, HALF_WIDTH, CHECKPOINTS } from './trackPath'
 import { lagunaSpawn } from './lagunaFit'
 import { surface } from './surface'
-import { recordSample, updateLap, resetLap } from './lapTimer'
+import { recordSample, updateLap, resetLap, commitLapResult } from './lapTimer'
 
 export function Car({ chassisRef, smokeRef, sparksRef }) {
   const controls = useKeyboard()
@@ -79,6 +79,32 @@ export function Car({ chassisRef, smokeRef, sparksRef }) {
       return list
     }
     window.__redlineRoughClear = () => { rough.current.clear(); console.log('[REDLINE] rough spots cleared') }
+  }, [])
+
+  // fall/under-road logger: clusters where the car ends up BELOW the drivable world — either a
+  // real fall (y < 0) or driving under the visual road surface (collider sits lower than the
+  // visual mesh there). Press F in-game to dump the worst spots.
+  const falls = useRef(new Map())
+  function recordFall(x, z, y, kind = 'fall') {
+    const gx = Math.round(x / 6) * 6
+    const gz = Math.round(z / 6) * 6
+    const key = kind + ' ' + gx + ',' + gz
+    const e = falls.current.get(key) || { kind, x: gx, z: gz, hits: 0, minY: y }
+    e.hits++
+    e.minY = Math.min(e.minY, y)
+    falls.current.set(key, e)
+    if (e.hits <= 3) {
+      console.log(`[REDLINE] ${kind.toUpperCase()} @ X ${x.toFixed(0)} Z ${z.toFixed(0)} Y ${y.toFixed(0)} (cell hit #${e.hits} — press F for the full dump)`)
+    }
+  }
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    window.__redlineFalls = () => {
+      const list = [...falls.current.values()].sort((a, b) => b.hits - a.hits).slice(0, 15)
+      console.table(list.map((e) => ({ kind: e.kind, x: e.x, z: e.z, hits: e.hits, lowestY: e.minY })))
+      return list
+    }
+    window.__redlineFallsClear = () => { falls.current.clear(); console.log('[REDLINE] fall log cleared') }
   }, [])
 
   useBeforePhysicsStep((world) => {
@@ -265,7 +291,10 @@ export function Car({ chassisRef, smokeRef, sparksRef }) {
       // gate-based on the traced Laguna centreline (Phase C). Also feeds the recorder.
       recordSample(pos.x, pos.z)
       const elapsed = updateLap(pos.x, pos.z, now)
-      if (elapsed > 0) useGame.getState().completeLap(elapsed)
+      if (elapsed > 0) {
+        const isPB = useGame.getState().completeLap(elapsed)
+        commitLapResult(isPB) // on a PB, this lap's splits become the delta reference
+      }
     } else {
       telemetry.currentLap = 0
     }
@@ -277,8 +306,13 @@ export function Car({ chassisRef, smokeRef, sparksRef }) {
       else L.flipT = 0
     }
 
-    // fell off the track collider into the void → re-drop on the circuit
-    if (driving && FREE_ROAM && pos.y < -15) doReset(now)
+    // fell off / through the track collider → re-drop on the circuit (and remember where).
+    // y < 0 is always wrong (the whole collider sits at y ≥ 0), so respawn immediately
+    // instead of waiting for -15 — less time staring at the void.
+    if (driving && FREE_ROAM && pos.y < 0) {
+      recordFall(pos.x, pos.z, pos.y, 'fall')
+      doReset(now)
+    }
   })
 
   // visuals: spin + steer wheels, kick up tyre smoke
@@ -288,7 +322,9 @@ export function Car({ chassisRef, smokeRef, sparksRef }) {
 
     // surface grip: raycast straight down against the tarmac meshes (throttled to ~12Hz).
     // hit = on road (grippy); miss = dirt/grass → skid. Cheap because it only tests the
-    // tarmac material's geometry, not the whole 87k-tri visual.
+    // tarmac material's geometry, not the whole 87k-tri visual. ALSO doubles as the
+    // under-road detector: if the visual road surface sits >2 m ABOVE the car, the collider
+    // has dropped below the visual mesh there (the "driving under the map" report).
     if (FREE_ROAM && surface.tarmacMeshes.length) {
       surfTick.current = (surfTick.current + 1) % 5
       if (surfTick.current === 0) {
@@ -296,7 +332,11 @@ export function Car({ chassisRef, smokeRef, sparksRef }) {
         rayOrigin.set(p.x, p.y + 1.2, p.z)
         ray.set(rayOrigin, DOWN)
         ray.far = 6
-        surface.onTarmac = ray.intersectObjects(surface.tarmacMeshes, false).length > 0
+        const hits = ray.intersectObjects(surface.tarmacMeshes, false)
+        surface.onTarmac = hits.length > 0
+        if (hits.length && hits[0].point.y - p.y > 2 && useGame.getState().phase === 'racing' && telemetry.speed > 5) {
+          recordFall(p.x, p.z, p.y, 'under-road')
+        }
       }
     }
 
@@ -311,13 +351,16 @@ export function Car({ chassisRef, smokeRef, sparksRef }) {
         const rot = c.rotation()
         tmp.q.set(rot.x, rot.y, rot.z, rot.w)
         const strength = telemetry.drift
+        // emit at the rear contact patch: chassis Y minus ~ride height (world-space — the
+        // old flat track let us hardcode y=0.12; Laguna has hills, so follow the car now)
+        const gy = pos.y - 0.62
         const puffs = telemetry.drift > 0.7 ? 2 : 1
         for (let n = 0; n < puffs; n++) {
           for (const w of [CAR.wheels[2], CAR.wheels[3]]) {
             tmp.v.set(w.x, -0.32, w.z).applyQuaternion(tmp.q)
             sm.emit(
               pos.x + tmp.v.x + (Math.random() - 0.5) * 0.25,
-              0.12,
+              gy,
               pos.z + tmp.v.z + (Math.random() - 0.5) * 0.25,
               strength,
             )

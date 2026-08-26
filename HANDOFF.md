@@ -445,3 +445,93 @@ User verdict before this round: braking/smoothing "perfect now", idle + screech 
   `VITE_SUPABASE_*` vars ship to the client (by design; anon key, safe with RLS above).
 - **Status: #9 Vercel deploy is next.** All build green. On Vercel set ONLY `VITE_SUPABASE_URL` +
   `VITE_SUPABASE_PUBLISHABLE_KEY` env vars. Do NOT add the ElevenLabs key.
+
+---
+
+## 17. Audit round (2026-08-26) — bugs fixed, sound upgraded, bundle dieted
+
+**Bugs fixed:**
+- **Tyre smoke underground** — `Car.jsx` useFrame emitted smoke at hardcoded world `y = 0.12`
+  (correct on the old flat track, buried ~15 m below Laguna's elevated road). Now emits at
+  `pos.y - 0.62` (car height minus ride height).
+- **Hotkeys fired while typing the name** — M/L/J/Esc/P are window-level listeners; typing "Max"
+  muted the game, "l" started centreline recording. All handlers (HUD, MuteButton, SetupButton)
+  now bail when `document.activeElement` is INPUT/TEXTAREA (Menu already did).
+
+**Sound (`audio.js`):**
+- Master **DynamicsCompressor** (threshold −14, ratio 4) between master gain and destination.
+- **Wind/road roar**: looping noise buffer → lowpass; gain ∝ speed² (max 0.42 at 180 km/h),
+  filter opens with speed. Built in `init()`, driven in `update()`.
+- **Downshift blips**: `playShift(vol, rate)` now takes args; gear-down plays quieter/lower
+  (0.3 vol, 0.85 rate) with a 120 ms cooldown against threshold flutter.
+- Stale "fully procedural" header comment corrected.
+
+**Assets:** `skid.wav` (546 KB) → `skid.mp3` (60 KB, `-q:a 2`); unused `tire.mp3` deleted;
+`loadTyre()` loads `/audio/skid.mp3`.
+
+**New features:**
+- **Loading screen** (`src/ui/LoadingScreen.jsx`, drei `useProgress`) — progress bar over the
+  ~11 MB first load instead of a black void; 30 s escape hatch; mounted in `App.jsx`.
+- **Live delta vs best lap** — `lapTimer.js` records cumulative per-gate splits each lap;
+  best-lap splits persisted (`redline.bestSplits.v1`) tagged with the centreline `version`
+  (re-tracing invalidates them automatically). HUD shows signed seconds at every gate.
+  Flow: `updateLap()` → `completeLap(elapsed)` returns isPB → `commitLapResult(isPB)` stores
+  splits + clears current. Finish-line delta compares vs best's LAST split (= its total).
+
+**Perf:**
+- **leva stubbed out of production**: `vite.config.js` aliases `leva` → `src/dev/leva-stub.js`
+  when `mode === 'production'`. Stub returns each control's declared default, folders flattened
+  like real leva; `<Leva/>` renders null. Dev panels untouched in `npm run dev`. Verified by
+  `test-leva-stub.mjs` + grep (no leva/radix markers in shipped chunk).
+- **gsap removed** — menu entrance is CSS `menu-rise` keyframes staggered via per-element
+  `--i` custom property (Menu.jsx sets them inline).
+- **supabase-js dynamic-imported** on first leaderboard-open/PB-submit (`leaderboard.js`
+  `getClient()`); ships as its own lazy chunk (~201 KB), never loaded if untouched.
+- Main bundle: **4147 KB → 3677 KB min (1424 → 1279 KB gzip)** + lazy supabase chunk.
+
+**Tests:** added `test-laptimer.mjs` (12 assertions: gates/splits/deltas/PB/version-invalidations)
+and `test-leva-stub.mjs`. NOTE: `lapTimer.js` imports telemetry with an explicit `.js` extension
+so node can run it — keep that.
+
+**Left as-is (known):** Supabase project deleted (board falls back to SEED; user accepted for
+now). When reviving: the `scores` table accepts any `time_ms > 0` — add a server-side floor
+(e.g. CHECK `time_ms >= 30000`) or validate in an Edge Function, or the board is spoofable.
+
+---
+
+## 18. Physics-bug round (2026-08-26) — under-map falls + pass-through barriers
+
+**User reports:** car goes under the map somewhere; sometimes barriers don't collide.
+
+**Data:** GLB audit shows the VISUAL mesh (X −1011→+1207) is far wider than the COLLIDER mesh
+(X −558→+776) — big strips of visible terrain have NO collision (drive there → fall). Material
+names are all generic (`Material__NNNN`), so extra wall materials can only be found visually via
+Leva `isolateMat`.
+
+**Changes:**
+- **Barriers welded into ONE trimesh body** (`LagunaTrack.jsx`): road collider + material-20
+  barrier meshes are now baked into a single `Float32Array`/index buffer → one RigidBody. Two
+  touching trimesh bodies had a seam the chassis could clip through at speed. Body restitution
+  set 0.4 to keep the old barrier bounce (chassis cuboid is what hits walls; wheels are raycast).
+  Old per-barrier RigidBodies + red debug overlay removed.
+- **Fall logger** (`Car.jsx`): fall-respawn events cluster into a 6-unit grid;
+  console.logs each fall live; **press F** → `window.__redlineFalls()` tables worst spots
+  (x/z/falls/deepestY), `__redlineFallsClear()` resets. NEXT STEP: user reproduces a fall, dumps,
+  and we patch that spot (or confirm it's the visual-only terrain ring).
+- **Engine sound rework v3** (`audio.js`, code-side only — same samples): equal-power crossfade
+  (sqrt weights), high loop ×1.22 hot / idle ×0.85 tame, nonlinear pitch curve
+  (`rate = 0.78 + rpm^1.25 * 0.62` → ~1.4x at redline), throttle-driven lowpass "load" filter on
+  a new engine bus (700 + thr×3600 + rpm×1600 Hz), flat-shift exhaust cut on upshifts
+  (bus dips 0.45 → recovers 140 ms), vol now 0.5 + thr×0.3.
+  If samples themselves need replacing, `gen-engine-sfx.mjs` regenerates via ElevenLabs
+  (costs credits — ask first).
+
+**Open:** visual-only terrain ring (collider AABB gap) unpatched pending fall data; possible
+additional barrier materials pending user isolateMat scrub.
+
+**CRASH FIX (same day):** the first weld crashed Rapier wasm (`RuntimeError: unreachable` in
+`TA.trimesh`) — the index buffer was allocated with VERTEX-count slots, but a triangle list
+needs 3×triangle-count indices (usually MORE than the vertex count) and typed-array overflow
+fails silently → corrupted indices. Weld logic extracted to `weldColliderGeometry()` in
+`colliderSmooth.js` (sizes from index counts, rejects NaN geometry instead of feeding the wasm)
++ `test-weld.mjs` covers sizes/bounds/offsets/NaN. LagunaTrack now calls it.

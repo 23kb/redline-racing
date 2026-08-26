@@ -6,7 +6,7 @@ import * as THREE from 'three'
 import { lagunaSpawn, AVATAR_LOCAL } from './lagunaFit'
 import { surface, TARMAC_MAT_INDEX } from './surface'
 import { useGame } from '../state/store'
-import { smoothColliderGeometry } from './colliderSmooth'
+import { smoothColliderGeometry, weldColliderGeometry } from './colliderSmooth'
 
 const COLLIDER_NODE = 'phy-body-main-trimesh-0kg-collider'
 const VISUAL_NODE = 'mesh'
@@ -153,46 +153,21 @@ export function LagunaTrack() {
     [colliderGeom, t.smoothIters, t.smoothLambda],
   )
 
-  // bake the live transform M into world-space verts + indices for the Rapier trimesh
-  const trimesh = useMemo(() => {
-    if (!smoothedGeom) return null
-    const src = smoothedGeom.attributes.position
-    const verts = new Float32Array(src.count * 3)
-    const v = new THREE.Vector3()
-    for (let i = 0; i < src.count; i++) {
-      v.fromBufferAttribute(src, i).applyMatrix4(M)
-      verts[i * 3] = v.x; verts[i * 3 + 1] = v.y + t.colliderYOffset; verts[i * 3 + 2] = v.z
-    }
-    let indices
-    if (smoothedGeom.index) {
-      indices = new Uint32Array(smoothedGeom.index.array)
-    } else {
-      indices = new Uint32Array(src.count)
-      for (let i = 0; i < src.count; i++) indices[i] = i
-    }
-    return { verts, indices }
-  }, [smoothedGeom, M, t.colliderYOffset])
-
-  // bake each barrier mesh into a world-space trimesh. NOTE: barriers are NOT given colliderYOffset —
-  // they come from the VISUAL mesh (already at the true track height). colliderYOffset only lowers the
-  // floated ROAD collider down onto the visual road; once seated, the car meets the barriers at their
-  // real height and they block it.
-  const barrierTrimeshes = useMemo(() => {
-    if (!barrierGeoms?.length) return []
-    const v = new THREE.Vector3()
-    return barrierGeoms.map((g) => {
-      const src = g.attributes.position
-      const verts = new Float32Array(src.count * 3)
-      for (let i = 0; i < src.count; i++) {
-        v.fromBufferAttribute(src, i).applyMatrix4(M)
-        verts[i * 3] = v.x; verts[i * 3 + 1] = v.y; verts[i * 3 + 2] = v.z
-      }
-      let indices
-      if (g.index) indices = new Uint32Array(g.index.array)
-      else { indices = new Uint32Array(src.count); for (let i = 0; i < src.count; i++) indices[i] = i }
-      return { verts, indices }
-    })
-  }, [barrierGeoms, M])
+  // bake the live transform M into ONE world-space trimesh: road collider + barrier meshes
+  // welded into a single body. Two touching trimesh BODIES have a seam the car can clip
+  // through at speed (fall-through-world); a single welded mesh cannot be separated.
+  const trimesh = useMemo(
+    () =>
+      smoothedGeom &&
+      weldColliderGeometry(
+        [
+          { geom: smoothedGeom, yOffset: t.colliderYOffset }, // road seated on the visual surface
+          ...(barrierGeoms || []).map((geom) => ({ geom, yOffset: 0 })), // barriers: true height
+        ],
+        M,
+      ),
+    [smoothedGeom, barrierGeoms, M, t.colliderYOffset],
+  )
 
   // resolved car spawn = avatar-here marker through the live transform
   const spawnPos = useMemo(() => avatarLocal.clone().applyMatrix4(M), [avatarLocal, M])
@@ -231,18 +206,14 @@ export function LagunaTrack() {
         </group>
       )}
 
+      {/* ONE welded body: road + barriers (material 20) — no seam to tunnel through.
+          Restitution 0.4 keeps the old barrier-bounce feel (wheels are raycast, so this
+          only matters when the CHASSIS slams something). */}
       {trimesh && (
-        <RigidBody type="fixed" colliders={false} friction={1.1}>
+        <RigidBody type="fixed" colliders={false} friction={1.1} restitution={0.4}>
           <TrimeshCollider args={[trimesh.verts, trimesh.indices, FIX_INTERNAL_EDGES]} />
         </RigidBody>
       )}
-
-      {/* solid side barriers (material 20) — the car bounces off these now */}
-      {barrierTrimeshes.map((tm, i) => (
-        <RigidBody key={i} type="fixed" colliders={false} friction={0.5} restitution={0.4}>
-          <TrimeshCollider args={[tm.verts, tm.indices, FIX_INTERNAL_EDGES]} />
-        </RigidBody>
-      ))}
 
       {t.showCollider && trimesh && (
         <mesh>
@@ -253,17 +224,6 @@ export function LagunaTrack() {
           <meshBasicMaterial color="#19d27e" wireframe transparent opacity={0.5} />
         </mesh>
       )}
-
-      {/* barrier colliders in RED when showCollider is on — so we can see if they exist + line up */}
-      {t.showCollider && barrierTrimeshes.map((tm, i) => (
-        <mesh key={'b' + i}>
-          <bufferGeometry>
-            <bufferAttribute attach="attributes-position" args={[tm.verts, 3]} />
-            <bufferAttribute attach="index" args={[tm.indices, 1]} />
-          </bufferGeometry>
-          <meshBasicMaterial color="#ff2e3e" wireframe transparent opacity={0.85} />
-        </mesh>
-      ))}
     </>
   )
 }

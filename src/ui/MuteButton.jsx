@@ -6,7 +6,11 @@ export function MuteButton() {
   const toggleMute = useGame((s) => s.toggleMute)
 
   useEffect(() => {
-    const onKey = (e) => { if (e.code === 'KeyM') toggleMute() }
+    const onKey = (e) => {
+      // don't hijack keys while the user is typing (name input etc.)
+      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return
+      if (e.code === 'KeyM') toggleMute()
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [toggleMute])

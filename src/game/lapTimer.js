@@ -1,4 +1,4 @@
-import { telemetry } from '../state/telemetry'
+import { telemetry } from '../state/telemetry.js' // explicit .js so headless node tests can import this module
 
 // Phase C — lap timing for the REAL Laguna track (free-roam). The old spline-based timing
 // died with the procedural track, so this rebuilds it from a centreline traced by DRIVING.
@@ -10,6 +10,18 @@ import { telemetry } from '../state/telemetry'
 // current gate to advance; reaching the start/finish gate again completes the lap.
 
 const LS_KEY = 'redline.centreline.v1'
+const BEST_SPLITS_KEY = 'redline.bestSplits.v1'
+
+// Best-lap gate splits, for the live "+/-" delta readout. Stored with the centreline
+// version they were driven on — a re-traced centreline (different gates) invalidates them.
+function loadBestSplits() {
+  try {
+    const v = JSON.parse(localStorage.getItem(BEST_SPLITS_KEY) || 'null')
+    return v && Array.isArray(v.splits) && typeof v.version === 'number' ? v : null
+  } catch {
+    return null
+  }
+}
 
 // Baked Laguna centreline (world XZ pairs). Empty until a recorded lap is pasted here.
 // While empty, a lap recorded into localStorage is used instead.
@@ -39,6 +51,9 @@ export const lapState = {
   recording: false,
   recPath: [],
   version: 0, // bumped when the centreline changes, so the minimap can rebuild
+  splits: [], // cumulative ms at each crossed gate on the CURRENT lap (index i = after gate i+1)
+  bestSplits: loadBestSplits(), // { version, splits } of the best lap, or null
+  delta: null, // signed ms vs best lap at the most recent gate (null = unknown/invalid)
 }
 
 function buildGates() {
@@ -89,10 +104,20 @@ export function stopRecording() {
 }
 
 // --- timing -----------------------------------------------------------------
+// signed ms vs the best lap at the same gate, if comparable (same centreline version)
+function deltaAt(index, ms) {
+  const bs = lapState.bestSplits
+  if (!bs || bs.version !== lapState.version) return null
+  const ref = bs.splits[index]
+  return typeof ref === 'number' ? ms - ref : null
+}
+
 export function resetLap(nowMs) {
   lapState.curGate = 0
   lapState.armed = false
   lapState.startMs = nowMs
+  lapState.splits = []
+  lapState.delta = null
   telemetry.currentLap = 0
 }
 
@@ -113,13 +138,36 @@ export function updateLap(x, z, nowMs) {
       const elapsed = nowMs - lapState.startMs
       lapState.startMs = nowMs
       lapState.curGate = 1
-      return elapsed > MIN_LAP_MS ? elapsed : 0
+      if (elapsed > MIN_LAP_MS) {
+        // finish line: final delta is vs the best lap's LAST split (= its total)
+        const bs = lapState.bestSplits
+        if (bs && bs.version === lapState.version && typeof bs.splits[bs.splits.length - 1] === 'number') {
+          lapState.delta = elapsed - bs.splits[bs.splits.length - 1]
+        }
+        return elapsed
+      }
+      return 0
     }
     lapState.armed = true
     lapState.startMs = nowMs
     lapState.curGate = 1
   } else {
+    const i = lapState.curGate - 1 // this many gates crossed incl. the one just passed
+    const t = nowMs - lapState.startMs
+    lapState.splits[i] = t
+    lapState.delta = deltaAt(i, t)
     lapState.curGate = (lapState.curGate + 1) % lapState.gates.length
   }
   return 0
+}
+
+// After a completed lap: on a PB, store this lap's splits as the new reference.
+// Always clears the in-progress splits so the next lap starts clean. The delta readout
+// deliberately lingers until the next gate so the driver gets to see their finish delta.
+export function commitLapResult(isPB) {
+  if (isPB && lapState.splits.length) {
+    lapState.bestSplits = { version: lapState.version, splits: [...lapState.splits] }
+    try { localStorage.setItem(BEST_SPLITS_KEY, JSON.stringify(lapState.bestSplits)) } catch {}
+  }
+  lapState.splits = []
 }

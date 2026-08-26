@@ -1,5 +1,4 @@
 import { useEffect, useRef } from 'react'
-import gsap from 'gsap'
 import { useGame } from '../state/store'
 import { audio } from '../game/audio'
 import { formatTime } from '../state/telemetry'
@@ -22,17 +21,6 @@ export function Menu() {
   }
 
   useEffect(() => {
-    if (phase === 'menu' && ref.current) {
-      const els = ref.current.querySelectorAll('[data-anim]')
-      gsap.fromTo(
-        els,
-        { y: 34, opacity: 0 },
-        { y: 0, opacity: 1, stagger: 0.08, duration: 0.7, ease: 'power3.out' },
-      )
-    }
-  }, [phase])
-
-  useEffect(() => {
     const onKey = (e) => {
       // don't hijack keys while typing the name; require a name before launching
       const typing = document.activeElement?.tagName === 'INPUT'
@@ -53,15 +41,16 @@ export function Menu() {
 
   return (
     <div className="menu" ref={ref}>
-      <div className="kicker" data-anim>TIME&nbsp;TRIAL</div>
-      <h1 data-anim><span className="x">RED</span>LINE</h1>
-      <div className="tagline" data-anim>FIND THE APEX. BEAT YOUR TIME.</div>
+      <div className="kicker" data-anim style={{ '--i': 0 }}>TIME&nbsp;TRIAL</div>
+      <h1 data-anim style={{ '--i': 1 }}><span className="x">RED</span>LINE</h1>
+      <div className="tagline" data-anim style={{ '--i': 2 }}>FIND THE APEX. BEAT YOUR TIME.</div>
       {bestLap != null && (
-        <div className="best" data-anim>BEST LAP <b>{formatTime(bestLap, true)}</b></div>
+        <div className="best" data-anim style={{ '--i': 3 }}>BEST LAP <b>{formatTime(bestLap, true)}</b></div>
       )}
       <input
         className="name-input"
         data-anim
+        style={{ '--i': 4 }}
         type="text"
         maxLength={24}
         placeholder="ENTER YOUR NAME"
@@ -69,14 +58,14 @@ export function Menu() {
         onChange={(e) => setPlayerName(e.target.value)}
         onKeyDown={(e) => { if (e.code === 'Enter' && named) begin() }}
       />
-      <button className="start" data-anim onClick={begin} disabled={!named} title={named ? '' : 'Enter your name first'}>
+      <button className="start" data-anim style={{ '--i': 5 }} onClick={begin} disabled={!named} title={named ? '' : 'Enter your name first'}>
         DRIVE ▸
       </button>
-      <div className="menu-row" data-anim>
+      <div className="menu-row" data-anim style={{ '--i': 6 }}>
         <button className="menu-setup" onClick={() => useGame.getState().toggleSetup()}>⚙ CAR SETUP</button>
         <button className="menu-setup" onClick={toggleLeaderboard}>🏁 LEADERBOARD</button>
       </div>
-      <div className="controls" data-anim>
+      <div className="controls" data-anim style={{ '--i': 7 }}>
         <span><kbd>WASD</kbd> / <kbd>↑↓←→</kbd> drive</span>
         <span><kbd>Space</kbd> handbrake</span>
         <span><kbd>R</kbd> reset</span>

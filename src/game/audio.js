@@ -1,7 +1,8 @@
 import { telemetry } from '../state/telemetry'
 
-// Fully procedural audio — no sound files. Engine is synthesized from oscillators +
-// filtered noise driven by RPM; tyres, impacts and UI are short synth one-shots.
+// Sampled audio engine — no synth instruments. Engine is three real Ferrari loops (idle/low/
+// high) crossfaded + pitch-shifted by RPM; tyres are sampled skid/dirt loops; impacts and UI
+// are short procedural one-shots. A master compressor tames peaks when layers stack.
 let noiseBuffer = null
 function getNoise(ctx) {
   if (noiseBuffer) return noiseBuffer
@@ -19,8 +20,10 @@ export const audio = {
   muted: false,
   engine: null,
   tyre: null,
+  wind: null,
   shiftBuf: null,
   _prevGear: 1,
+  _lastShiftAt: -1,
 
   init() {
     if (this.ready) { this.resume(); return }
@@ -31,15 +34,41 @@ export const audio = {
 
     const master = ctx.createGain()
     master.gain.value = this.muted ? 0 : 0.85
-    master.connect(ctx.destination)
+    // gentle bus compression so impact + redline + skid stacking never clips hard
+    const comp = ctx.createDynamicsCompressor()
+    comp.threshold.value = -14
+    comp.knee.value = 25
+    comp.ratio.value = 4
+    comp.attack.value = 0.004
+    comp.release.value = 0.2
+    master.connect(comp)
+    comp.connect(ctx.destination)
     this.master = master
+
+    // --- wind/road roar: filtered noise whose gain rises ~quadratically with speed.
+    // The cheapest big win for the sense of velocity. Built here (noise buffer ready).
+    const wSrc = ctx.createBufferSource(); wSrc.buffer = getNoise(ctx); wSrc.loop = true
+    const wFil = ctx.createBiquadFilter(); wFil.type = 'lowpass'; wFil.frequency.value = 300; wFil.Q.value = 0.5
+    const wGain = ctx.createGain(); wGain.gain.value = 0
+    wSrc.connect(wFil); wFil.connect(wGain); wGain.connect(master); wSrc.start()
+    this.wind = { src: wSrc, f: wFil, g: wGain }
+
+    // --- engine bus: all three loops run through a shared lowpass ("load" — muffled
+    // off-throttle, wide open under power) then a dip gain (momentary cut on upshifts).
+    this.engFilt = ctx.createBiquadFilter()
+    this.engFilt.type = 'lowpass'
+    this.engFilt.frequency.value = 4000
+    this.engFilt.Q.value = 0.7
+    this.engBus = ctx.createGain()
+    this.engFilt.connect(this.engBus)
+    this.engBus.connect(master)
 
     // --- engine: real sampled Ferrari (ElevenLabs). Three seamless loops (idle/low/high)
     // crossfaded + pitch-shifted by RPM, plus a one-shot upshift. Decoded async in loadEngine().
     this.loadEngine()
 
-    // --- tyre screech: real sampled tyres (looped). skid.wav = tarmac squeal (drift/brake/
-    // handbrake), tire.mp3 = off-tarmac gravel/dirt. Decoded async; gains driven in update().
+    // --- tyre sounds: real sampled tyres (looped). skid.mp3 = tarmac squeal (drift/brake/
+    // handbrake), dirt.mp3 = off-tarmac gravel/dirt. Decoded async; gains driven in update().
     this.loadTyre()
 
     this.ready = true
@@ -58,7 +87,7 @@ export const audio = {
     const mk = (buf) => {
       const src = this.ctx.createBufferSource(); src.buffer = buf; src.loop = true
       const g = this.ctx.createGain(); g.gain.value = 0
-      src.connect(g); g.connect(this.master); src.start()
+      src.connect(g); g.connect(this.engFilt); src.start()
       return { src, g }
     }
     try {
@@ -73,11 +102,12 @@ export const audio = {
     }
   },
 
-  playShift() {
+  playShift(vol = 0.45, rate = 1) {
     if (!this.shiftBuf) return
     const ct = this.ctx.currentTime
     const s = this.ctx.createBufferSource(); s.buffer = this.shiftBuf
-    const g = this.ctx.createGain(); g.gain.value = 0.45
+    s.playbackRate.value = rate
+    const g = this.ctx.createGain(); g.gain.value = vol
     s.connect(g); g.connect(this.master)
     s.start(ct); s.stop(ct + this.shiftBuf.duration + 0.05)
   },
@@ -87,7 +117,7 @@ export const audio = {
   async loadTyre() {
     const load = async (url) => this.ctx.decodeAudioData(await (await fetch(url)).arrayBuffer())
     try {
-      const [skidBuf, dirtBuf] = await Promise.all([load('/audio/skid.wav'), load('/audio/dirt.mp3')])
+      const [skidBuf, dirtBuf] = await Promise.all([load('/audio/skid.mp3'), load('/audio/dirt.mp3')])
       const mk = (buf) => {
         const src = this.ctx.createBufferSource(); src.buffer = buf; src.loop = true
         const g = this.ctx.createGain(); g.gain.value = 0
@@ -111,25 +141,57 @@ export const audio = {
     const rpm = telemetry.rpm
     const thr = telemetry.throttle
 
-    // engine: crossfade the three sampled loops by RPM, pitch them with RPM (the per-gear RPM
-    // sawtooth gives a realistic rev-up then drop on each shift), and blip the shift one-shot.
+    // engine: equal-power crossfade of the three sampled loops by RPM, nonlinear pitch
+    // (climbs harder near redline — rev-happy), throttle-driven load filter, shift blips.
     if (this.engine) {
       const tri = (x, c, w) => Math.max(0, 1 - Math.abs(x - c) / w)
       const gi = tri(rpm, 0.0, 0.45)
       const gl = tri(rpm, 0.5, 0.45)
       const gh = tri(rpm, 1.0, 0.5)
       const sum = gi + gl + gh || 1
-      const vol = 0.55 + thr * 0.25 // overall engine loudness (tune here if too loud/quiet)
+      // sqrt of the linear blend keeps loudness constant across the crossfade; the high
+      // loop runs slightly hot because that's where the V8 scream lives, idle a touch tamer.
+      const wi = Math.sqrt(gi / sum) * 0.85
+      const wl = Math.sqrt(gl / sum)
+      const wh = Math.sqrt(gh / sum) * 1.22
+      const vol = 0.5 + thr * 0.3 // overall engine loudness rises with load
       const E = this.engine
-      E.idle.g.gain.setTargetAtTime((gi / sum) * vol, ct, 0.05)
-      E.low.g.gain.setTargetAtTime((gl / sum) * vol, ct, 0.05)
-      E.high.g.gain.setTargetAtTime((gh / sum) * vol, ct, 0.05)
-      const rate = 0.88 + rpm * 0.42 // pitch range (0.88x..1.30x) — widen for more dramatic revs
-      E.idle.src.playbackRate.setTargetAtTime(0.9 + rpm * 0.2, ct, 0.05)
+      E.idle.g.gain.setTargetAtTime(wi * vol, ct, 0.05)
+      E.low.g.gain.setTargetAtTime(wl * vol, ct, 0.05)
+      E.high.g.gain.setTargetAtTime(wh * vol, ct, 0.05)
+      // pitch: rpm^1.25 bends the curve upward near redline; range ~0.78x..1.46x
+      const rev = Math.pow(rpm, 1.25)
+      const rate = 0.78 + rev * 0.68
+      E.idle.src.playbackRate.setTargetAtTime(0.9 + rpm * 0.18, ct, 0.05)
       E.low.src.playbackRate.setTargetAtTime(rate, ct, 0.05)
       E.high.src.playbackRate.setTargetAtTime(rate, ct, 0.05)
-      if (telemetry.gear > this._prevGear && telemetry.speed > 6) this.playShift()
+      // LOAD: throttle opens the filter — off-throttle = clearly muffled (exhaust closed),
+      // full power = wide open. This is the biggest audible tell of the rework.
+      this.engFilt.frequency.setTargetAtTime(500 + thr * 5500 + rpm * 1800, ct, 0.06)
+
+      const gearUp = telemetry.gear > this._prevGear
+      const gearDown = telemetry.gear < this._prevGear
+      if ((gearUp || gearDown) && telemetry.speed > 6 && ct - this._lastShiftAt > 0.12) {
+        if (gearUp) {
+          this.playShift()
+          // flat-shift style exhaust cut on upshifts: brief bus dip, recovers in ~140 ms
+          const p = this.engBus.gain
+          p.cancelScheduledValues(ct)
+          p.setValueAtTime(0.45, ct)
+          p.linearRampToValueAtTime(1, ct + 0.14)
+        } else {
+          this.playShift(0.3, 0.85)
+        }
+        this._lastShiftAt = ct
+      }
       this._prevGear = telemetry.gear
+    }
+
+    // wind/road roar: loudness ~ speed², filter opens with speed (deeper hum → rush)
+    if (this.wind) {
+      const k = Math.min(1, telemetry.speed / 180)
+      this.wind.g.gain.setTargetAtTime(k * k * 0.42, ct, 0.12)
+      this.wind.f.frequency.setTargetAtTime(260 + telemetry.speed * 9, ct, 0.15)
     }
 
     if (this.tyre) {

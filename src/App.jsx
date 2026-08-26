@@ -8,6 +8,7 @@ import { Minimap } from './ui/Minimap'
 import { Menu } from './ui/Menu'
 import { Leaderboard } from './ui/Leaderboard'
 import { Countdown } from './ui/Countdown'
+import { LoadingScreen } from './ui/LoadingScreen'
 import { MuteButton } from './ui/MuteButton'
 import { SetupButton } from './ui/SetupButton'
 import { Setup } from './ui/Setup'
@@ -29,6 +30,7 @@ export default function App() {
         </Suspense>
       </Canvas>
 
+      <LoadingScreen />
       <HUD />
       <Minimap />
       <Countdown />

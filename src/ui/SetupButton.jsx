@@ -4,7 +4,11 @@ import { useGame } from '../state/store'
 export function SetupButton() {
   const toggle = useGame((s) => s.toggleSetup)
   useEffect(() => {
-    const onKey = (e) => { if (e.code === 'KeyP') toggle() }
+    const onKey = (e) => {
+      // don't hijack keys while the user is typing (name input etc.)
+      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return
+      if (e.code === 'KeyP') toggle()
+    }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [toggle])
