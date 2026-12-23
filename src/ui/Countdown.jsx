@@ -2,32 +2,33 @@ import { useEffect, useState } from 'react'
 import { useGame } from '../state/store'
 import { audio } from '../game/audio'
 
-// Runs the 3-2-1-GO sequence, then flips the game into 'racing'.
+// Three red lights, then green. Flips the game into 'racing'.
 export function Countdown() {
   const phase = useGame((s) => s.phase)
   const go = useGame((s) => s.go)
-  const [n, setN] = useState(null)
+  const [n, setN] = useState(null) // 0..3 reds lit, 4 = green
 
   useEffect(() => {
     if (phase !== 'countdown') {
-      setN(null)
+      if (phase === 'menu') setN(null)
       return
     }
-    const timers = []
-    setN(3); audio.tick()
-    timers.push(setTimeout(() => { setN(2); audio.tick() }, 800))
-    timers.push(setTimeout(() => { setN(1); audio.tick() }, 1600))
-    timers.push(setTimeout(() => { setN(0); audio.go(); go() }, 2400)) // 0 => GO, start racing
-    timers.push(setTimeout(() => setN(null), 3200))
-    return () => timers.forEach(clearTimeout)
+    setN(0)
+    const timers = [1, 2, 3].map((k) => setTimeout(() => { setN(k); audio.tick() }, 700 + k * 700))
+    timers.push(setTimeout(() => { setN(4); audio.go(); go() }, 3500))
+    return () => { if (useGame.getState().phase !== 'racing') timers.forEach(clearTimeout) }
   }, [phase, go])
+
+  useEffect(() => {
+    if (n !== 4) return
+    const id = setTimeout(() => setN(null), 1100)
+    return () => clearTimeout(id)
+  }, [n])
 
   if (n === null) return null
   return (
-    <div className="countdown">
-      <span key={n} className={n === 0 ? 'go' : ''}>
-        {n === 0 ? 'GO' : n}
-      </span>
+    <div className={'lights' + (n === 4 ? ' green' : '')}>
+      {[1, 2, 3].map((k) => <i key={k} className={n >= k ? 'lit' : ''} />)}
     </div>
   )
 }

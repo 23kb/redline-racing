@@ -1,17 +1,22 @@
-import { useRef, useMemo } from 'react'
+import { useEffect, useRef, useMemo } from 'react'
 import * as THREE from 'three'
 import { Physics, RigidBody, CuboidCollider } from '@react-three/rapier'
-import { Environment } from '@react-three/drei'
-import { useControls } from 'leva'
+import { Environment, useEnvironment } from '@react-three/drei'
+import { useFrame, useThree } from '@react-three/fiber'
 import { Track } from '../game/Track'
 import { LagunaTrack } from '../game/LagunaTrack'
 import { Billboards } from '../game/Billboards'
-import { Car } from '../game/Car'
+import { Cars } from '../game/Cars'
 import { Smoke } from '../game/Smoke'
+import { SkidMarks } from '../game/SkidMarks'
 import { Sparks } from '../game/Sparks'
 import { Scenery } from '../game/Scenery'
 import { ChaseCamera } from '../game/ChaseCamera'
 import { FREE_ROAM } from '../game/config'
+import { useGame } from '../state/store'
+import { AutoQuality } from './AutoQuality'
+
+const SUN = new THREE.Vector3(0.757, 0.36, 0.649).normalize() // bearing of the sun in sky.hdr, lifted a little
 
 function makeGrassTexture() {
   const c = document.createElement('canvas')
@@ -38,67 +43,89 @@ function makeGrassTexture() {
   return t
 }
 
+// flat grass for the ?spline circuit only; Laguna brings its own terrain
 function Ground() {
   const tex = useMemo(makeGrassTexture, [])
-  // Free-roam uses the GLB's own terrain — hide the procedural grass plane and sink the
-  // collider far below the track so it only ever catches a fall, never interferes.
-  const floorY = FREE_ROAM ? -40 : -1
   return (
     <>
-      {!FREE_ROAM && (
-        <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, 0, 0]} receiveShadow>
-          <planeGeometry args={[2400, 2400]} />
-          <meshStandardMaterial map={tex} roughness={1} metalness={0} />
-        </mesh>
-      )}
-      <RigidBody type="fixed" colliders={false} friction={1}>
-        <CuboidCollider args={[1200, 1, 1200]} position={[0, floorY, 0]} />
+      <mesh rotation={[-Math.PI / 2, 0, 0]} receiveShadow>
+        <planeGeometry args={[2400, 2400]} />
+        <meshStandardMaterial map={tex} roughness={1} metalness={0} />
+      </mesh>
+      <RigidBody type="fixed" colliders={false}>
+        <CuboidCollider args={[1200, 1, 1200]} position={[0, -1, 0]} />
       </RigidBody>
     </>
   )
 }
 
+// One shadow map that travels with the camera's view. Snapped to whole texels so edges don't crawl.
+function Sun() {
+  const ref = useRef()
+  const high = useGame((s) => s.quality !== 'low')
+  const { camera } = useThree()
+  const t = useMemo(() => ({ at: new THREE.Vector3(), dir: new THREE.Vector3(), inv: new THREE.Matrix4(), rot: new THREE.Matrix4().lookAt(SUN, new THREE.Vector3(), new THREE.Vector3(0, 1, 0)) }), [])
+  const R = 48, size = high ? 2048 : 1024
+  useEffect(() => { t.inv.copy(t.rot).invert() }, [t])
+  useFrame(() => {
+    const l = ref.current
+    camera.getWorldDirection(t.dir)
+    t.at.copy(camera.position).addScaledVector(t.dir, R * 0.62).applyMatrix4(t.inv)
+    const px = (R * 2) / size
+    t.at.x = Math.round(t.at.x / px) * px
+    t.at.y = Math.round(t.at.y / px) * px
+    t.at.applyMatrix4(t.rot)
+    l.target.position.copy(t.at)
+    l.position.copy(t.at).addScaledVector(SUN, 200)
+    l.target.updateMatrixWorld()
+  })
+  return (
+    <directionalLight
+      key={size}
+      ref={ref}
+      castShadow
+      intensity={3.4}
+      color="#ffd9ae"
+      shadow-mapSize={[size, size]}
+      shadow-camera-near={20}
+      shadow-camera-far={420}
+      shadow-camera-left={-R}
+      shadow-camera-right={R}
+      shadow-camera-top={R}
+      shadow-camera-bottom={-R}
+      shadow-bias={-0.0002}
+      shadow-normalBias={0.06}
+    />
+  )
+}
+
 export function Scene() {
-  const chassisRef = useRef()
-  const smokeRef = useRef()
-  const sparksRef = useRef()
-  const { debugPhysics } = useControls('World', { debugPhysics: false })
+  const fx = useRef({})
+  const paused = useGame((s) => s.paused)
+  const get = useThree((s) => s.get)
+  useEffect(() => {
+    if (import.meta.env.DEV) import('../dev/shot').then((m) => m.installShot(get))
+  }, [get])
 
   return (
     <>
-      <color attach="background" args={['#0e1118']} />
-      <fog attach="fog" args={['#20232b', 120, 620]} />
+      <fog attach="fog" args={['#cdbfb0', 260, 2600]} />
+      <Sun />
+      <Environment files="/hdri/sky.hdr" background environmentIntensity={0.75} />
 
-      <hemisphereLight args={['#b9ccff', '#241c16', 0.3]} />
-      <ambientLight intensity={0.08} />
-      <directionalLight
-        castShadow
-        position={[90, 62, -46]}
-        intensity={1.9}
-        color="#ffd6a2"
-        shadow-mapSize={[2048, 2048]}
-        shadow-camera-near={1}
-        shadow-camera-far={420}
-        shadow-camera-left={-130}
-        shadow-camera-right={130}
-        shadow-camera-top={130}
-        shadow-camera-bottom={-130}
-        shadow-bias={-0.0004}
-      />
-
-      <Environment files="/hdri/sky.hdr" background backgroundBlurriness={0} />
-
-      <Physics gravity={[0, -9.81, 0]} timeStep={1 / 60} debug={debugPhysics}>
-        <Ground />
-        {FREE_ROAM ? <LagunaTrack /> : <Track />}
-        <Car chassisRef={chassisRef} smokeRef={smokeRef} sparksRef={sparksRef} />
+      <Physics gravity={[0, -9.81, 0]} timeStep={1 / 120} paused={paused}>
+        {FREE_ROAM ? <LagunaTrack /> : <><Ground /><Track /></>}
+        <Cars fx={fx} />
       </Physics>
 
-      {!FREE_ROAM && <Scenery />}
-      {FREE_ROAM && <Billboards />}
-      <Smoke ref={smokeRef} />
-      <Sparks ref={sparksRef} />
-      <ChaseCamera targetRef={chassisRef} />
+      {FREE_ROAM ? <Billboards /> : <Scenery />}
+      <SkidMarks />
+      <Smoke />
+      <Sparks ref={(s) => { fx.current.sparks = s }} />
+      <ChaseCamera />
+      <AutoQuality />
     </>
   )
 }
+
+useEnvironment.preload({ files: '/hdri/sky.hdr' }) // otherwise it waits for the track to finish first

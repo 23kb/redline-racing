@@ -11,7 +11,7 @@ const CY = 102
 const R = 82 // rpm arc radius
 const START = 135 // sweep start angle (deg, SVG y-down): lower-left
 const SWEEP = 270 // total sweep to lower-right, gap at the bottom
-const MAX_KMH = Math.ceil((TUNING.topSpeed * 1.15) / 20) * 20 // headroom above top speed, rounded to 20
+const MAX_KMH = Math.ceil((TUNING.topSpeed * 1.1) / 20) * 20 // headroom above top speed, rounded to 20
 
 const rad = (d) => (d * Math.PI) / 180
 const polar = (r, deg) => [CX + r * Math.cos(rad(deg)), CY + r * Math.sin(rad(deg))]
@@ -55,7 +55,7 @@ export function Speedo() {
         rpmRef.current.setAttribute('stroke', rpm > 0.88 ? 'var(--red)' : rpm > 0.66 ? 'var(--amber)' : 'var(--cyan)')
       }
       if (valRef.current) valRef.current.textContent = Math.round(sp)
-      if (gearRef.current) gearRef.current.textContent = telemetry.fwd < -0.4 ? 'R' : telemetry.gear
+      if (gearRef.current) gearRef.current.textContent = telemetry.gear < 0 ? 'R' : telemetry.gear
       raf = requestAnimationFrame(tick)
     }
     raf = requestAnimationFrame(tick)
@@ -64,7 +64,8 @@ export function Speedo() {
 
   return (
     <div className="hud-gauge">
-      <svg viewBox="0 0 200 200" width="184" height="184">
+      <svg viewBox="0 0 200 200" width="196" height="196">
+        <circle cx={CX} cy={CY} r="96" fill="rgba(8,9,13,0.58)" />
         {/* track + rpm fill */}
         <path d={trackD} fill="none" stroke="rgba(255,255,255,0.10)" strokeWidth="6" strokeLinecap="round" />
         <path

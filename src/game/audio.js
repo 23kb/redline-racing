@@ -44,13 +44,15 @@ export const audio = {
     master.connect(comp)
     comp.connect(ctx.destination)
     this.master = master
+    this.world = ctx.createGain()
+    this.world.connect(master)
 
     // --- wind/road roar: filtered noise whose gain rises ~quadratically with speed.
     // The cheapest big win for the sense of velocity. Built here (noise buffer ready).
     const wSrc = ctx.createBufferSource(); wSrc.buffer = getNoise(ctx); wSrc.loop = true
     const wFil = ctx.createBiquadFilter(); wFil.type = 'lowpass'; wFil.frequency.value = 300; wFil.Q.value = 0.5
     const wGain = ctx.createGain(); wGain.gain.value = 0
-    wSrc.connect(wFil); wFil.connect(wGain); wGain.connect(master); wSrc.start()
+    wSrc.connect(wFil); wFil.connect(wGain); wGain.connect(this.world); wSrc.start()
     this.wind = { src: wSrc, f: wFil, g: wGain }
 
     // --- engine bus: all three loops run through a shared lowpass ("load" — muffled
@@ -61,7 +63,7 @@ export const audio = {
     this.engFilt.Q.value = 0.7
     this.engBus = ctx.createGain()
     this.engFilt.connect(this.engBus)
-    this.engBus.connect(master)
+    this.engBus.connect(this.world)
 
     // --- engine: real sampled Ferrari (ElevenLabs). Three seamless loops (idle/low/high)
     // crossfaded + pitch-shifted by RPM, plus a one-shot upshift. Decoded async in loadEngine().
@@ -108,7 +110,7 @@ export const audio = {
     const s = this.ctx.createBufferSource(); s.buffer = this.shiftBuf
     s.playbackRate.value = rate
     const g = this.ctx.createGain(); g.gain.value = vol
-    s.connect(g); g.connect(this.master)
+    s.connect(g); g.connect(this.world)
     s.start(ct); s.stop(ct + this.shiftBuf.duration + 0.05)
   },
 
@@ -121,13 +123,36 @@ export const audio = {
       const mk = (buf) => {
         const src = this.ctx.createBufferSource(); src.buffer = buf; src.loop = true
         const g = this.ctx.createGain(); g.gain.value = 0
-        src.connect(g); g.connect(this.master); src.start()
+        src.connect(g); g.connect(this.world); src.start()
         return { src, g }
       }
       this.tyre = { skid: mk(skidBuf), dirt: mk(dirtBuf) }
     } catch (e) {
       console.warn('[REDLINE] tyre audio failed to load', e)
     }
+  },
+
+  // the nearest rival, heard from where it is: distance sets the level, its revs set the pitch
+  setRival(level, rpm, pan) {
+    if (!this.engine || !this.ready) return
+    if (!this.rival) {
+      const src = this.ctx.createBufferSource(); src.buffer = this.engine.high.src.buffer; src.loop = true
+      const g = this.ctx.createGain(); g.gain.value = 0
+      const p = this.ctx.createStereoPanner()
+      src.connect(g); g.connect(p); p.connect(this.world); src.start()
+      this.rival = { src, g, p }
+    }
+    const ct = this.ctx.currentTime
+    this.rival.g.gain.setTargetAtTime(level, ct, 0.08)
+    this.rival.src.playbackRate.setTargetAtTime(0.7 + rpm * 0.62, ct, 0.06)
+    this.rival.p.pan.setTargetAtTime(pan, ct, 0.08)
+  },
+
+  // everything except UI blips fades out in the menu and while paused
+  setQuiet(q) {
+    if (!this.ready || q === this._quiet) return
+    this._quiet = q
+    this.world.gain.setTargetAtTime(q ? 0 : 1, this.ctx.currentTime, 0.12)
   },
 
   setMuted(m) {
@@ -199,10 +224,8 @@ export const audio = {
       // SCREECH (skid.wav): ONLY when actually sliding sideways or handbraking — any surface.
       // Deadzone on drift so normal straight/cornering driving stays silent.
       let scr = 0
-      if (grounded && sp > 14) {
-        const slide = Math.max(0, telemetry.drift * 1.4 - 0.2)
-        const hb = telemetry.handbrake ? Math.min(1, (sp - 18) / 50) : 0
-        scr = Math.max(slide, hb)
+      if (grounded && sp > 5) {
+        scr = Math.max(0, telemetry.skid * 1.15 - 0.12) // the tyres' own slip, so it squeals at the limit
       }
       scr = Math.max(0, Math.min(1, scr))
       this.tyre.skid.g.gain.setTargetAtTime(scr * 0.9, ct, 0.05)

@@ -1,99 +1,52 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useGame } from '../state/store'
-import { telemetry } from '../state/telemetry'
-import { lapState } from '../game/lapTimer'
+import { course, race, RIVALS } from '../game/session'
 
-const SIZE = 148
-const PAD = 14
+const SIZE = 168, PAD = 14
 
-// Free-roam minimap, drawn from the traced Laguna centreline (Phase C). The centreline can
-// appear/change at runtime (recording with L), so the path is rebuilt imperatively whenever
-// lapState.version bumps — no React re-render in the 60fps loop.
+// Track outline from the measured centreline, with every car on it.
 export function Minimap() {
   const phase = useGame((s) => s.phase)
-  const pathRef = useRef()
-  const startRef = useRef()
-  const dotRef = useRef()
-  const recRef = useRef()
-  const hintRef = useRef()
-  const mapRef = useRef(null)
-  const sigRef = useRef(-1)
+  const dots = useRef([])
+  const on = phase === 'racing' || phase === 'countdown'
+
+  const { d, start, map } = useMemo(() => {
+    const xs = course.pts.map((p) => p.x), zs = course.pts.map((p) => p.z)
+    const x0 = Math.min(...xs), z0 = Math.min(...zs), w = Math.max(...xs) - x0, h = Math.max(...zs) - z0
+    const k = (SIZE - PAD * 2) / Math.max(w, h)
+    const map = (x, z) => [(PAD + (x - x0) * k + (SIZE - PAD * 2 - w * k) / 2).toFixed(1), (PAD + (z - z0) * k + (SIZE - PAD * 2 - h * k) / 2).toFixed(1)]
+    const d = course.pts.filter((_, i) => i % 3 === 0).map((p, i) => (i ? 'L' : 'M') + map(p.x, p.z).join(' ')).join('') + 'Z'
+    const a = course.pts[0], n = 55
+    return { d, map, start: [map(a.x - a.tz * n, a.z + a.tx * n), map(a.x + a.tz * n, a.z - a.tx * n)] }
+  }, [])
 
   useEffect(() => {
+    if (!on) return
     let raf
     const tick = () => {
-      // rebuild the track path only when the centreline changes — but ONLY once the SVG actually
-      // exists (the component returns null on the menu, so refs are null then; rebuilding there would
-      // consume the version change and never draw once we're in-game).
-      if (pathRef.current && sigRef.current !== lapState.version) {
-        sigRef.current = lapState.version
-        const c = lapState.centreline
-        if (c.length >= 3) {
-          let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity
-          for (const [x, z] of c) {
-            if (x < minX) minX = x; if (x > maxX) maxX = x
-            if (z < minZ) minZ = z; if (z > maxZ) maxZ = z
-          }
-          const inner = SIZE - 2 * PAD
-          const scale = inner / Math.max(maxX - minX, maxZ - minZ, 1)
-          const ox = PAD + (inner - (maxX - minX) * scale) / 2
-          const oz = PAD + (inner - (maxZ - minZ) * scale) / 2
-          const map = (x, z) => [ox + (x - minX) * scale, oz + (z - minZ) * scale]
-          mapRef.current = map
-          let d = ''
-          c.forEach(([x, z], i) => {
-            const [px, py] = map(x, z)
-            d += (i === 0 ? 'M' : 'L') + px.toFixed(1) + ' ' + py.toFixed(1)
-          })
-          d += 'Z'
-          if (pathRef.current) pathRef.current.setAttribute('d', d)
-          if (startRef.current) {
-            const [sx, sy] = map(c[0][0], c[0][1])
-            startRef.current.setAttribute('cx', sx.toFixed(1))
-            startRef.current.setAttribute('cy', sy.toFixed(1))
-            startRef.current.style.display = ''
-          }
-          if (hintRef.current) hintRef.current.style.display = 'none'
-        } else {
-          mapRef.current = null
-          if (pathRef.current) pathRef.current.setAttribute('d', '')
-          if (startRef.current) startRef.current.style.display = 'none'
-          if (hintRef.current) hintRef.current.style.display = ''
-        }
-      }
-      // car dot
-      const m = mapRef.current
-      if (m && dotRef.current) {
-        const [px, py] = m(telemetry.x, telemetry.z)
-        dotRef.current.setAttribute('cx', px.toFixed(1))
-        dotRef.current.setAttribute('cy', py.toFixed(1))
-        dotRef.current.style.display = ''
-      } else if (dotRef.current) {
-        dotRef.current.style.display = 'none'
-      }
-      // recording indicator
-      if (recRef.current) recRef.current.style.display = lapState.recording ? '' : 'none'
       raf = requestAnimationFrame(tick)
+      dots.current.forEach((n, id) => {
+        const c = race.cars.find((e) => e.id === id)
+        n?.setAttribute('visibility', c ? 'visible' : 'hidden')
+        if (!c) return
+        const [x, y] = map(c.pos.x, c.pos.z)
+        n.setAttribute('cx', x)
+        n.setAttribute('cy', y)
+      })
     }
     raf = requestAnimationFrame(tick)
     return () => cancelAnimationFrame(raf)
-  }, [])
+  }, [on, map])
 
-  if (phase === 'menu') return null
-
+  if (!on) return null
   return (
     <div className="minimap">
       <svg viewBox={`0 0 ${SIZE} ${SIZE}`} width={SIZE} height={SIZE}>
-        <path ref={pathRef} d="" fill="none" stroke="rgba(255,255,255,0.32)" strokeWidth="3" strokeLinejoin="round" strokeLinecap="round" />
-        <circle ref={startRef} cx="0" cy="0" r="3" fill="#36e0ff" style={{ display: 'none' }} />
-        <circle ref={dotRef} cx="0" cy="0" r="4.2" fill="#ff2e3e" stroke="#fff" strokeWidth="1.3" style={{ display: 'none' }} />
-        <text ref={hintRef} x={SIZE / 2} y={SIZE / 2 - 4} textAnchor="middle" fill="rgba(255,255,255,0.5)" style={{ font: '600 9px var(--hud-font, sans-serif)', letterSpacing: '1px' }}>
-          PRESS L TO MAP
-        </text>
-        <g ref={recRef} style={{ display: 'none' }}>
-          <circle cx="14" cy="14" r="4" fill="#ff2e3e" />
-          <text x="22" y="17" fill="#ff5a67" style={{ font: '700 9px var(--hud-font, sans-serif)', letterSpacing: '1px' }}>REC</text>
-        </g>
+        <path d={d} fill="none" stroke="rgba(8,10,14,0.75)" strokeWidth="7" strokeLinejoin="round" />
+        <path d={d} fill="none" stroke="rgba(255,255,255,0.85)" strokeWidth="2.6" strokeLinejoin="round" />
+        <line x1={start[0][0]} y1={start[0][1]} x2={start[1][0]} y2={start[1][1]} stroke="#fff" strokeWidth="2" />
+        {RIVALS.map((r, i) => <circle key={i} ref={(n) => { dots.current[i + 1] = n }} r="3.6" fill={r.color} stroke="#0a0a0c" strokeWidth="1" />)}
+        <circle ref={(n) => { dots.current[0] = n }} r="5" fill="#ff2e3e" stroke="#fff" strokeWidth="1.6" />
       </svg>
     </div>
   )

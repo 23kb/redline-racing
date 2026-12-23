@@ -3,30 +3,24 @@ import { useTuning } from '../state/tuning'
 
 // [key, label, min, max, step]
 const GROUPS = [
-  ['Power & Brakes', [
-    ['engineForce', 'Engine power', 5, 90, 1],
-    ['topSpeed', 'Top speed', 80, 320, 5],
-    ['throttleRate', 'Throttle response', 1, 12, 0.5],
-    ['engineBrake', 'Engine braking', 0, 6, 0.1],
-    ['brakeForce', 'Brake force', 0.05, 0.6, 0.01], // brake locks wheels fast; usable range is small
+  ['Power & brakes', [
+    ['power', 'Engine power', 0.5, 1.8, 0.05],
+    ['topSpeed', 'Top speed (km/h)', 180, 360, 5],
+    ['brakes', 'Brake force', 0.5, 1.5, 0.05],
+    ['traction', 'Traction control', 0, 1, 0.05],
   ]],
-  ['Grip & Drift', [
-    ['gripFront', 'Front grip', 0.5, 4, 0.05],
-    ['gripRear', 'Rear grip', 0.5, 4, 0.05],
-    ['slipFalloff', 'Slide looseness', 0, 2.5, 0.05],
-    ['powerSlide', 'Power oversteer', 0, 2, 0.05],
-    ['driftGrip', 'Handbrake slide', 0.2, 2, 0.05],
-    ['driftAssist', 'Drift stability', 0, 1.5, 0.05],
+  ['Grip', [
+    ['gripFront', 'Front grip', 1, 2.2, 0.01],
+    ['gripRear', 'Rear grip', 1, 2.2, 0.01],
+    ['downforce', 'Downforce', 0, 2.5, 0.05],
+    ['dirtGrip', 'Grip off the road', 0.25, 1, 0.05],
   ]],
-  ['Steering', [
-    ['maxSteer', 'Steering lock', 0.2, 0.9, 0.01],
-    ['highSpeedSteer', 'High-speed steer', 0.05, 0.4, 0.01],
-    ['steerLerp', 'Steering speed', 1, 12, 0.5],
-  ]],
-  ['Barriers', [
-    ['wallStart', 'Barrier reach', 0, 4, 0.1],
-    ['wallPush', 'Barrier firmness', 0, 40, 1],
-    ['wallBounce', 'Barrier bounce', 0, 1.5, 0.05],
+  ['Steering & slides', [
+    ['steerHelp', 'Steering help (keys)', 0, 1, 0.05],
+    ['steerSpeed', 'Steering speed', 0.5, 2, 0.05],
+    ['counterSteer', 'Counter-steer help', 0, 1, 0.05],
+    ['stability', 'Slide stability', 0, 1.5, 0.05],
+    ['driftGrip', 'Handbrake rear grip', 0.2, 1, 0.05],
   ]],
 ]
 
@@ -74,7 +68,7 @@ export function Setup() {
       </div>
       <div className="setup-foot">
         <button className="setup-reset" onClick={reset}>↺ Reset to defaults</button>
-        <span className="setup-hint">changes apply live</span>
+        <span className="setup-hint">your car only, applies live</span>
       </div>
     </div>
   )

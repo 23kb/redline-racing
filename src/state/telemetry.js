@@ -12,22 +12,15 @@ export const telemetry = {
   steerAngle: 0, // radians, drives the model's front wheels
   drift: 0, // 0..1 lateral slip amount
   grounded: true,
+  skid: 0, // 0..1 how hard the worst tyre is sliding on tarmac
+  kerb: 0, // 1 = a wheel is on a kerb
   offTrack: false,
   currentLap: 0, // ms elapsed on current lap
-  lapProgress: 0, // 0..1 around the spline
   shake: 0, // camera impact shake, decays in ChaseCamera
   x: 0, // world position (for the minimap)
   y: 0,
   z: 0,
   heading: 0, // yaw radians
-}
-
-export function resetTelemetry() {
-  Object.assign(telemetry, {
-    speed: 0, fwd: 0, rpm: 0, gear: 1, throttle: 0, brake: 0, handbrake: 0,
-    steer: 0, drift: 0, grounded: true, offTrack: false,
-    currentLap: 0, lapProgress: 0,
-  })
 }
 
 // ms -> "0:00.000" / "0:00.00"

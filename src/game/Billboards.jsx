@@ -1,10 +1,7 @@
 import { useMemo } from 'react'
-import { useControls, folder } from 'leva'
 import * as THREE from 'three'
 
-// Custom branded trackside billboards. The GLB's own billboards are baked into a shared,
-// generically-named texture atlas (can't retext them blind), so instead we add our own signs
-// with canvas-rendered text — fully Leva-positionable since I can't see where to drop them.
+// Custom branded trackside billboards, drawn on canvas.
 
 function makeSign(draw) {
   const c = document.createElement('canvas')
@@ -50,11 +47,10 @@ const drawShow = (ctx, w, h) => {
   ctx.fillText("23kb's", w / 2, 130)
   ctx.fillStyle = '#ffffff'
   ctx.font = '900 220px system-ui, sans-serif'
-  ctx.fillText('AI FRIDAY', w / 2, h / 2 + 70)
+  ctx.fillText('AI FRIDAY', w / 2, h / 2 + 70, w - 90)
 }
 
-function Sign({ tex, x, y, z, rotYDeg, scale, on }) {
-  if (!on) return null
+function Sign({ tex, x, y, z, rotYDeg, scale }) {
   const w = scale
   const ph = scale / 2 // panel is 2:1
   return (
@@ -84,33 +80,12 @@ function Sign({ tex, x, y, z, rotYDeg, scale, on }) {
   )
 }
 
+const SIGNS = [
+  { draw: drawBrand, x: -170, y: 47, z: 44, rotYDeg: 150, scale: 22 },
+  { draw: drawShow, x: 109, y: 40, z: 42, rotYDeg: -20, scale: 20 },
+]
+
 export function Billboards() {
-  const texA = useMemo(() => makeSign(drawBrand), [])
-  const texB = useMemo(() => makeSign(drawShow), [])
-
-  const c = useControls('Billboards', {
-    '23kb': folder({
-      aOn: { value: true, label: 'show' },
-      aX: { value: -60, min: -300, max: 300, step: 0.5, label: 'x' },
-      aY: { value: 20, min: 0, max: 60, step: 0.5, label: 'y' },
-      aZ: { value: 70, min: -300, max: 300, step: 0.5, label: 'z' },
-      aRotYDeg: { value: 105, min: -180, max: 180, step: 1, label: 'rotY' },
-      aScale: { value: 12, min: 2, max: 50, step: 0.5, label: 'scale' },
-    }),
-    'AI Friday': folder({
-      bOn: { value: true, label: 'show' },
-      bX: { value: 54.5, min: -300, max: 300, step: 0.5, label: 'x' },
-      bY: { value: 20, min: 0, max: 60, step: 0.5, label: 'y' },
-      bZ: { value: 21, min: -300, max: 300, step: 0.5, label: 'z' },
-      bRotYDeg: { value: 80, min: -180, max: 180, step: 1, label: 'rotY' },
-      bScale: { value: 10, min: 2, max: 50, step: 0.5, label: 'scale' },
-    }),
-  })
-
-  return (
-    <>
-      <Sign tex={texA} x={c.aX} y={c.aY} z={c.aZ} rotYDeg={c.aRotYDeg} scale={c.aScale} on={c.aOn} />
-      <Sign tex={texB} x={c.bX} y={c.bY} z={c.bZ} rotYDeg={c.bRotYDeg} scale={c.bScale} on={c.bOn} />
-    </>
-  )
+  const signs = useMemo(() => SIGNS.map((s) => ({ ...s, tex: makeSign(s.draw) })), [])
+  return signs.map((s, i) => <Sign key={i} {...s} />)
 }

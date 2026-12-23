@@ -1,28 +1,27 @@
 import { Suspense } from 'react'
 import { Canvas } from '@react-three/fiber'
-import { Leva } from 'leva'
 import { Scene } from './scene/Scene'
 import { Effects } from './scene/Effects'
 import { HUD } from './ui/HUD'
 import { Minimap } from './ui/Minimap'
 import { Menu } from './ui/Menu'
+import { Pause, Results } from './ui/Overlays'
 import { Leaderboard } from './ui/Leaderboard'
 import { Countdown } from './ui/Countdown'
 import { LoadingScreen } from './ui/LoadingScreen'
-import { MuteButton } from './ui/MuteButton'
-import { SetupButton } from './ui/SetupButton'
+import { Hotkeys } from './ui/Hotkeys'
 import { Setup } from './ui/Setup'
 import { GameAudio } from './ui/GameAudio'
-import { startPosition } from './game/trackPath'
+import { JevPanel } from './ui/JevPanel'
 
 export default function App() {
   return (
     <>
       <Canvas
-        shadows
-        dpr={[1, 2]}
+        shadows="percentage"
+        dpr={1}
         gl={{ antialias: false, powerPreference: 'high-performance' }}
-        camera={{ fov: 62, near: 0.3, far: 2200, position: [startPosition.x, 9, startPosition.z - 16] }}
+        camera={{ fov: 56, near: 0.25, far: 3500, position: [0, 80, 0] }}
       >
         <Suspense fallback={null}>
           <Scene />
@@ -30,18 +29,18 @@ export default function App() {
         </Suspense>
       </Canvas>
 
-      <LoadingScreen />
       <HUD />
       <Minimap />
       <Countdown />
       <Menu />
+      <Pause />
+      <Results />
       <Leaderboard />
-      <MuteButton />
-      <SetupButton />
+      <Hotkeys />
       <Setup />
       <GameAudio />
-
-      <Leva collapsed />
+      <JevPanel />
+      <LoadingScreen />
     </>
   )
 }

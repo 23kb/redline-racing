@@ -14,14 +14,16 @@ function getClient() {
   return clientPromise
 }
 
-// Seed entries so the board looks alive out of the box (and before the DB exists). Times in ms.
+// Below this nobody has driven a full-size lap; it also drops rows from the old half-size track.
+const FASTEST_POSSIBLE = 85000
+
+// The computer drivers' laps, so there is always something to chase. Marked CPU on the board.
 export const SEED = [
-  { name: 'Umair', time_ms: 74200 },
-  { name: 'Vettel', time_ms: 76880 },
-  { name: 'Senna', time_ms: 78410 },
-  { name: 'Maya', time_ms: 80050 },
-  { name: 'Kenji', time_ms: 82670 },
-  { name: 'Rookie', time_ms: 89240 },
+  { name: 'Vega', time_ms: 99500, cpu: true },
+  { name: 'Mori', time_ms: 101200, cpu: true },
+  { name: 'Brandt', time_ms: 103400, cpu: true },
+  { name: 'Okoro', time_ms: 106100, cpu: true },
+  { name: 'Silva', time_ms: 109800, cpu: true },
 ]
 
 // merge two score lists, keep each name's best time, sort fastest-first
@@ -31,16 +33,15 @@ function mergeBest(...lists) {
     for (const r of list || []) {
       if (!r || !r.name || !(r.time_ms > 0)) continue
       const b = best.get(r.name)
-      if (b == null || r.time_ms < b) best.set(r.name, r.time_ms)
+      if (b == null || r.time_ms < b.time_ms) best.set(r.name, { name: r.name, time_ms: r.time_ms, cpu: !!r.cpu })
     }
   }
-  return [...best.entries()]
-    .map(([name, time_ms]) => ({ name, time_ms }))
+  return [...best.values()]
     .sort((a, b) => a.time_ms - b.time_ms)
 }
 
 export async function submitScore(name, timeMs) {
-  if (!name || !(timeMs > 0)) return
+  if (!name || !(timeMs > FASTEST_POSSIBLE)) return
   try {
     const supabase = await getClient()
     if (!supabase) return
@@ -50,9 +51,11 @@ export async function submitScore(name, timeMs) {
   }
 }
 
-// Top N players (best lap each). Always returns at least the seed list.
-export async function fetchLeaderboard(limit = 10) {
-  const fallback = mergeBest(SEED).slice(0, limit)
+// Top N players (best lap each). `mine` is this browser's own best, shown even when offline.
+export const localBoard = (limit = 10, mine = []) => mergeBest(SEED, mine).slice(0, limit)
+
+export async function fetchLeaderboard(limit = 10, mine = []) {
+  const fallback = localBoard(limit, mine)
   let supabase
   try {
     supabase = await getClient()
@@ -64,10 +67,11 @@ export async function fetchLeaderboard(limit = 10) {
     const { data, error } = await supabase
       .from('scores')
       .select('name,time_ms')
+      .gte('time_ms', FASTEST_POSSIBLE)
       .order('time_ms', { ascending: true })
       .limit(300)
     if (error || !data) return fallback
-    return mergeBest(SEED, data).slice(0, limit)
+    return mergeBest(SEED, mine, data).slice(0, limit)
   } catch {
     return fallback
   }

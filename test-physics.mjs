@@ -1,92 +1,70 @@
-// Headless verification of the GTA-arcade handling.
-// Imports the REAL game config so this can never silently drift from src/game/config.js.
+// Headless checks of the real car (src/game/vehicle.js) on flat ground. node test-physics.mjs
 import RAPIER from '@dimforge/rapier3d-compat'
-import { TUNING as T, CAR as CARCFG } from './src/game/config.js'
+import { createVehicle, steerFromKeys, REDLINE } from './src/game/vehicle.js'
+import { CAR, TUNING, RIDE_HEIGHT } from './src/game/config.js'
 
-const CAR = { half: CARCFG.half, mass: CARCFG.mass, comY: CARCFG.comOffsetY, wheelRadius: CARCFG.wheelRadius }
-const W = CARCFG.wheels
-const dt = 1 / 60
 await RAPIER.init()
-const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 }); world.timestep = dt
-const ground = world.createRigidBody(RAPIER.RigidBodyDesc.fixed())
-world.createCollider(RAPIER.ColliderDesc.cuboid(400, 1, 400).setTranslation(0, -1, 0).setFriction(1), ground)
-const chassis = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(0, 1.2, 0).setLinearDamping(T.linearDamp).setAngularDamping(T.angularDamp).setCanSleep(false))
-world.createCollider(RAPIER.ColliderDesc.cuboid(...CAR.half).setDensity(0).setFriction(0.5), chassis)
-const m = CAR.mass, bw = CAR.half[0] * 2, bh = CAR.half[1] * 2, bd = CAR.half[2] * 2
-chassis.setAdditionalMassProperties(m, { x: 0, y: CAR.comY, z: 0 }, { x: m / 12 * (bh * bh + bd * bd), y: m / 12 * (bw * bw + bd * bd), z: m / 12 * (bw * bw + bh * bh) }, { x: 0, y: 0, z: 0, w: 1 }, true)
-const vc = world.createVehicleController(chassis)
-for (const w of W) vc.addWheel({ x: w.x, y: w.y, z: w.z }, { x: 0, y: -1, z: 0 }, { x: -1, y: 0, z: 0 }, T.suspensionRest, CAR.wheelRadius)
-for (let i = 0; i < 4; i++) {
-  vc.setWheelSuspensionStiffness(i, T.suspensionStiffness); vc.setWheelMaxSuspensionTravel(i, T.suspensionTravel)
-  vc.setWheelSuspensionCompression(i, T.suspensionDamp); vc.setWheelSuspensionRelaxation(i, T.suspensionDamp)
-  vc.setWheelSideFrictionStiffness(i, 1.8)
-}
-const up = () => { const q = chassis.rotation(); return +(1 - 2 * (q.x * q.x + q.z * q.z)).toFixed(3) }
-const axes = () => {
-  const q = chassis.rotation()
-  return { ax: 2 * (q.x * q.z + q.w * q.y), az: 1 - 2 * (q.x * q.x + q.y * q.y), rx: 1 - 2 * (q.y * q.y + q.z * q.z), rz: 2 * (q.x * q.z - q.y * q.w) }
-}
-const fwdSpeed = () => { const v = chassis.linvel(), a = axes(); return (v.x * a.ax + v.z * a.az) * 3.6 }
-const slipAmt = () => { const v = chassis.linvel(), a = axes(); const fwd = v.x * a.ax + v.z * a.az; const lat = v.x * a.rx + v.z * a.rz; return Math.min(1, Math.abs(lat) / (Math.abs(fwd) + 6)) }
-let throttle = 0
-let t0to100 = null
-function phase(label, sec, { gas = false, brake = false, steer = 0, counter = false, handbrake = false } = {}, clock = { t: 0 }) {
-  let minUp = 1, maxY = 0, maxSlip = 0, minSpeedInCorner = 999, pt = 0, maxYaw = 0, minFwd = 999
-  for (let s = 0; s < Math.round(sec / dt); s++) {
-    pt += dt
-    const spd = Math.abs(fwdSpeed())
-    const slip = slipAmt()
-    // driver model: flick in for 0.6s, then countersteer against the yaw to hold the slide
-    const steerNow = counter ? (pt < 0.6 ? T.maxSteer : Math.max(-T.maxSteer, Math.min(T.maxSteer, -chassis.angvel().y * 0.45))) : steer
-    throttle += ((gas ? 1 : 0) - throttle) * Math.min(1, dt * T.throttleRate)
-    const eng = throttle > 0.01 ? T.engineForce * throttle * Math.max(0, 1 - spd / T.topSpeed) : 0
-    const coasting = !gas && !brake && spd > 1
-    for (let i = 0; i < 4; i++) {
-      vc.setWheelEngineForce(i, W[i].drive ? eng : 0)
-      vc.setWheelBrake(i, brake ? T.brakeForce : handbrake && !W[i].front ? 2 : coasting ? T.engineBrake : 0)
-      if (W[i].front) {
-        const sf = Math.min(1, spd / T.topSpeed)
-        const cap = T.maxSteer + (T.highSpeedSteer - T.maxSteer) * sf
-        vc.setWheelSteering(i, Math.sign(steerNow) * Math.min(Math.abs(steerNow), cap))
-      }
-      let g = W[i].front ? T.gripFront : T.gripRear
-      if (!W[i].front) {
-        g -= T.slipFalloff * slip
-        const ss = Math.max(0, Math.min(1, (spd - 25) / 60))
-        g -= T.powerSlide * throttle * (Math.abs(steerNow) / T.maxSteer) * ss
-        if (handbrake) g = T.driftGrip
-      }
-      vc.setWheelFrictionSlip(i, Math.max(0.5, g))
+const DT = 1 / 120
+let failed = 0
+const check = (name, ok, info) => { if (!ok) failed++; console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}  (${info})`) }
+
+function car(surface = 2) {
+  const world = new RAPIER.World({ x: 0, y: -9.81, z: 0 })
+  world.timestep = DT
+  world.createCollider(RAPIER.ColliderDesc.cuboid(4000, 1, 4000).setTranslation(0, -1, 0))
+  const body = world.createRigidBody(RAPIER.RigidBodyDesc.dynamic().setTranslation(0, RIDE_HEIGHT, 0).setCanSleep(false))
+  world.createCollider(RAPIER.ColliderDesc.cuboid(...CAR.half).setTranslation(0, CAR.colliderY, 0).setDensity(0), body)
+  world.step()
+  const veh = createVehicle(RAPIER, world, body, { surfaceOf: () => surface })
+  const run = (sec, input, each) => {
+    for (let i = 0; i < sec / DT; i++) {
+      Object.assign(veh.input, { throttle: 0, brake: 0, steer: 0, handbrake: false }, typeof input === 'function' ? input(veh) : input)
+      veh.step(DT, TUNING); world.step()
+      if (each?.(veh, i * DT) === false) return i * DT
     }
-    if (slip > 0.2 || handbrake) {
-      const da = handbrake ? T.driftAssist * 0.5 : T.driftAssist
-      chassis.applyTorqueImpulse({ x: 0, y: -chassis.angvel().y * da * CAR.mass * dt * 10, z: 0 }, true)
-    }
-    vc.updateVehicle(dt); world.step()
-    clock.t += dt
-    if (t0to100 == null && spd >= 100) t0to100 = clock.t
-    minUp = Math.min(minUp, up()); maxY = Math.max(maxY, chassis.translation().y)
-    maxSlip = Math.max(maxSlip, slip); if (steer !== 0 || handbrake) minSpeedInCorner = Math.min(minSpeedInCorner, spd)
-    maxYaw = Math.max(maxYaw, Math.abs(chassis.angvel().y)); if (spd > 5) minFwd = Math.min(minFwd, spd)
+    return sec
   }
-  console.log(`${label.padEnd(20)} speed=${fwdSpeed().toFixed(0).padStart(4)}km/h up=${up()} maxSlip=${maxSlip.toFixed(2)} | worst-up=${minUp.toFixed(3)} peak-y=${maxY.toFixed(2)}${minSpeedInCorner < 999 ? ' minCornerSpd=' + minSpeedInCorner.toFixed(0) : ''}`)
-  return { minUp, maxY, maxSlip, minSpeedInCorner, maxYaw, minFwd }
+  return { veh, body, run }
 }
-console.log('--- GTA-arcade handling ---')
-const clock = { t: 0 }
-phase('settle', 1.2, {}, clock)
-phase('full throttle 6s', 6, { gas: true }, clock)
-const c0 = Math.abs(fwdSpeed())
-phase('coast 4s (lift off)', 4, {}, clock)
-const c1 = Math.abs(fwdSpeed())
-const turn = phase('hard cornering', 3, { gas: true, steer: 0.3 }, clock)
-const hb = phase('handbrake tap', 1, { gas: true, steer: 0.15, handbrake: true }, clock)
-const brake = phase('hard brake', 1.5, { brake: true }, clock)
-console.log(`\n0-100 km/h: ${t0to100 ? t0to100.toFixed(1) + 's' : 'n/a'}`)
-console.log(`coast (lift off): ${c0.toFixed(0)} -> ${c1.toFixed(0)} km/h over 4s ${c1 > c0 * 0.6 ? '✅ rolls' : '❌ stops too fast'}`)
-console.log('brake planted:', brake.minUp > 0.95 && brake.maxY < 1.0 ? 'PASS ✅' : 'FAIL ❌')
-console.log('cornering controllable (holds a line, no spin):',
-  turn.minUp > 0.95 && turn.minSpeedInCorner > 30 && turn.maxSlip < 0.6 ? 'PASS ✅' : 'FAIL ❌ (minSpd ' + turn.minSpeedInCorner.toFixed(0) + ', maxSlip ' + turn.maxSlip.toFixed(2) + ')')
-console.log('handbrake drift smooth (slides, keeps speed, no spin-out):',
-  hb.minFwd > 25 && hb.minUp > 0.9 && hb.maxYaw < 3 ? 'PASS ✅' : 'FAIL ❌ (maxYaw ' + hb.maxYaw.toFixed(2) + ', minFwd ' + hb.minFwd.toFixed(0) + ')')
-process.exit(0)
+const kmh = (v) => v.speed * 3.6
+
+{ const c = car(); c.run(2, {}); const y = c.body.translation().y; check('sits still at ride height', Math.abs(y - RIDE_HEIGHT) < 0.02 && Math.abs(c.veh.speed) < 0.02, `y ${y.toFixed(3)} vs ${RIDE_HEIGHT.toFixed(3)}`) }
+{
+  const c = car(); let t100, t200, minUp = 1, over = 0
+  c.run(45, { throttle: 1 }, (v, t) => { if (!t100 && kmh(v) > 100) t100 = t; if (!t200 && kmh(v) > 200) t200 = t; minUp = Math.min(minUp, v.upY); over = Math.max(over, v.rpm) })
+  check('0-100 km/h is supercar quick', t100 > 2.6 && t100 < 4.2, `${t100?.toFixed(2)} s`)
+  check('0-200 km/h', t200 > 8 && t200 < 13, `${t200?.toFixed(2)} s`)
+  check('top speed near the tuned value', Math.abs(kmh(c.veh) - TUNING.topSpeed) < 20, `${kmh(c.veh).toFixed(0)} km/h, gear ${c.veh.gear}`)
+  check('no wheelie, no over-rev', minUp > 0.995 && over < REDLINE + 160, `up ${minUp.toFixed(4)}, rpm ${over.toFixed(0)}`)
+}
+{
+  const c = car(); c.run(20, { throttle: 1 }, (v) => kmh(v) < 100); const z0 = c.body.translation().z; let up = 1
+  const t = c.run(8, { brake: 1 }, (v) => { up = Math.min(up, v.upY); return kmh(v) > 1 }); const d = c.body.translation().z - z0
+  check('100-0 km/h stops hard but believably', d > 22 && d < 40, `${d.toFixed(1)} m in ${t.toFixed(2)} s`)
+  check('stays planted under braking', up > 0.995, `up ${up.toFixed(4)}`)
+}
+for (const [label, sp] of [['slow', 60], ['medium', 120], ['fast', 200]]) {
+  const c = car(); c.run(30, { throttle: 1 }, (v) => kmh(v) < sp)
+  let slide = 0, g = 0, n = 0, up = 1
+  c.run(4, (v) => ({ steer: 1, throttle: kmh(v) < sp ? 0.7 : 0.05 }), (v, t) => { slide = Math.max(slide, Math.abs(v.slide)); up = Math.min(up, v.upY); if (t > 1.5) { g += Math.abs(c.body.angvel().y * v.speed) / 9.81; n++ } })
+  check(`full lock at ${sp} km/h holds a line`, slide < 0.35 && up > 0.97 && g / n > 1.1, `${(g / n).toFixed(2)} g, slip ${(slide * 57.3).toFixed(0)} deg`)
+}
+{
+  const c = car(); c.run(30, { throttle: 1 }, (v) => kmh(v) < 90); let slide = 0
+  c.run(0.8, { steer: 1, handbrake: true }, (v) => { slide = Math.max(slide, Math.abs(v.slide)) }); const sp = kmh(c.veh)
+  c.run(2.5, { throttle: 0.4 }); check('handbrake swings the tail, then it recovers', slide > 0.35 && Math.abs(c.veh.slide) < 0.15 && kmh(c.veh) > 25, `slip ${(slide * 57.3).toFixed(0)} deg, ${sp.toFixed(0)} km/h mid-slide, settles at ${(c.veh.slide * 57.3).toFixed(0)} deg`)
+}
+{
+  const c = car(); c.run(30, { throttle: 1 }, (v) => kmh(v) < 200); const x0 = c.body.translation().x; let k = 0, t = 0
+  c.run(2.5, (v) => ({ throttle: 0.5, steer: (k = steerFromKeys(k, (t += DT) < 0.3 ? 1 : 0, v.speed, DT)) })); const m = Math.abs(c.body.translation().x - x0)
+  check('a quick steering tap at 200 km/h is a lane change, not a dart', m > 3 && m < 8, `${m.toFixed(1)} m sideways`)
+}
+{
+  const c = car(); c.run(30, { throttle: 1 }, (v) => kmh(v) < 160); c.body.setAngvel({ x: 0, y: 5, z: 0 }, true); let slide = 0
+  c.run(2, { throttle: 0.5 }, (v) => { slide = Math.max(slide, Math.abs(v.slide)) })
+  check('a knock at 160 km/h does not spin the car', slide < 0.5 && Math.abs(c.veh.slide) < 0.1, `slip ${(slide * 57.3).toFixed(0)} deg, settles at ${(c.veh.slide * 57.3).toFixed(0)}`)
+}
+{ const c = car(); c.run(3, { brake: 1 }); check('holding brake reverses', kmh(c.veh) < -10, `${kmh(c.veh).toFixed(0)} km/h`) ; c.run(3, { throttle: 1 }); check('throttle drives off again', kmh(c.veh) > 20, `${kmh(c.veh).toFixed(0)} km/h`) }
+{ const a = car(2), b = car(1); for (const c of [a, b]) c.run(4, { throttle: 1 }); check('sand is much slower', kmh(b.veh) < kmh(a.veh) * 0.7, `${kmh(b.veh).toFixed(0)} vs ${kmh(a.veh).toFixed(0)} km/h`) }
+console.log(failed ? `\n${failed} FAILED` : '\nALL PASS')
+process.exit(failed ? 1 : 0)

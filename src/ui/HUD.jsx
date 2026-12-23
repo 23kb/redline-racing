@@ -2,119 +2,102 @@ import { useEffect, useRef, useState } from 'react'
 import { useGame } from '../state/store'
 import { telemetry, formatTime } from '../state/telemetry'
 import { audio } from '../game/audio'
-import { FREE_ROAM } from '../game/config'
+import { race, session } from '../game/session'
 import { Speedo } from './Speedo'
-import { toggleRecording, lapState } from '../game/lapTimer'
+import { medalFor } from './medals'
 
 export function HUD() {
   const phase = useGame((s) => s.phase)
+  const mode = useGame((s) => s.mode)
+  const laps = useGame((s) => s.laps)
   const lap = useGame((s) => s.lap)
   const lastLap = useGame((s) => s.lastLap)
+  const lastValid = useGame((s) => s.lastValid)
   const bestLap = useGame((s) => s.bestLap)
   const pbFlash = useGame((s) => s.pbFlash)
-  const toMenu = useGame((s) => s.toMenu)
-
-  const curRef = useRef()
-  const offRef = useRef()
-  const posRef = useRef()
-  const deltaRef = useRef()
   const [toast, setToast] = useState(null)
   const prevPb = useRef(pbFlash)
+  const el = useRef({}).current
+  const on = phase === 'racing' || phase === 'countdown'
 
-  // 60fps HUD refresh, driven imperatively from telemetry (no React re-render)
+  // per-frame HUD values, written straight to the DOM (no React re-render)
   useEffect(() => {
-    let raf
-    const tick = () => {
-      if (curRef.current) curRef.current.textContent = formatTime(telemetry.currentLap, true)
-      if (offRef.current) offRef.current.classList.toggle('on', telemetry.offTrack)
-      if (posRef.current) {
-        posRef.current.textContent = `X ${telemetry.x.toFixed(0)}   Z ${telemetry.z.toFixed(0)}   Y ${telemetry.y.toFixed(0)}` +
-          (telemetry.offTrack ? '   • DIRT' : '')
-      }
-      // live delta vs best lap (set by lapTimer on each gate crossing)
-      if (deltaRef.current) {
-        const d = lapState.delta
-        if (d == null) {
-          deltaRef.current.textContent = ''
-          deltaRef.current.className = 'delta'
-        } else {
-          deltaRef.current.textContent = (d <= 0 ? '−' : '+') + (Math.abs(d) / 1000).toFixed(2)
-          deltaRef.current.className = 'delta ' + (d <= 0 ? 'up' : 'down')
-        }
-      }
-      raf = requestAnimationFrame(tick)
+    if (!on) return
+    let raf, tick = 0
+    const text = (n, v) => { if (n && n.textContent !== v) n.textContent = v }
+    const loop = () => {
+      raf = requestAnimationFrame(loop)
+      const me = session.player
+      if (!me) return
+      text(el.time, formatTime(telemetry.currentLap, true))
+      const d = me.delta
+      text(el.delta, d == null || race.mode !== 'trial' ? '' : (d <= 0 ? '−' : '+') + Math.abs(d).toFixed(2))
+      if (el.delta) el.delta.className = 'delta ' + (d <= 0 ? 'up' : 'down')
+      const warn = me.wrongWay > 0.7 ? 'WRONG WAY' : me.loc.over > 25 ? 'PRESS R TO GET BACK' : me.cut >= 45 && race.mode === 'trial' ? 'LAP WON’T COUNT' : ''
+      text(el.warn, warn)
+      if (el.warn) el.warn.classList.toggle('on', !!warn)
+      if (tick++ % 12 || race.mode !== 'race' || !race.order) return
+      text(el.place, String(me.place))
+      const rows = race.order
+      rows.forEach((c, i) => {
+        const row = el['row' + i]
+        if (!row) return
+        row.className = c.isPlayer ? 'me' : ''
+        row.children[1].style.background = c.color
+        text(row.children[2], c.name)
+        const gap = (c.total - me.total) / Math.max(12, (c.total > me.total ? me : c).veh.speed)
+        text(row.children[3], c.isPlayer || !race.live || race.time < 3 ? '' : (gap > 0 ? '−' : '+') + Math.min(99, Math.abs(gap)).toFixed(1))
+      })
     }
-    raf = requestAnimationFrame(tick)
+    raf = requestAnimationFrame(loop)
     return () => cancelAnimationFrame(raf)
-  }, [])
+  }, [on, el])
 
   // lap-complete toast + sound
   useEffect(() => {
-    if (lap > 0 && lastLap != null) {
-      const isPB = pbFlash !== prevPb.current
-      prevPb.current = pbFlash
-      setToast({ n: lap, time: lastLap, pb: isPB })
-      if (isPB) audio.pb()
-      else audio.lap()
-      const id = setTimeout(() => setToast(null), 2600)
-      return () => clearTimeout(id)
-    }
+    if (!lap || lastLap == null) return
+    const pb = pbFlash !== prevPb.current
+    prevPb.current = pbFlash
+    setToast({ lap, time: lastLap, pb, valid: lastValid, medal: pb && mode === 'trial' ? medalFor(lastLap) : null })
+    if (pb) audio.pb()
+    else audio.lap()
+    const id = setTimeout(() => setToast(null), 3200)
+    return () => clearTimeout(id)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [lap])
 
-  useEffect(() => {
-    const onKey = (e) => {
-      // don't hijack keys while the user is typing (name input etc.)
-      if (document.activeElement?.tagName === 'INPUT' || document.activeElement?.tagName === 'TEXTAREA') return
-      if (e.code === 'Escape') toMenu()
-      if (e.code === 'KeyJ' && typeof window !== 'undefined' && window.__redlineRough) window.__redlineRough()
-      if (e.code === 'KeyF' && typeof window !== 'undefined' && window.__redlineFalls) window.__redlineFalls()
-      if (e.code === 'KeyL' && FREE_ROAM) toggleRecording()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [toMenu])
-
-  if (phase === 'menu') return null
+  if (!on) return null
+  const ref = (k) => (n) => { el[k] = n }
 
   return (
     <div className="hud">
-      <div className="hud-lap">LAP<b>{lap}</b></div>
-
-      <div className="hud-laptime">
-        <div className="cur" ref={curRef}>0:00.00</div>
-        <div className="delta" ref={deltaRef} />
-        <div className="row">
-          <span>LAST <b>{lastLap != null ? formatTime(lastLap, true) : '—'}</b></span>
-          <span className="pb">BEST <b>{bestLap != null ? formatTime(bestLap, true) : '—'}</b></span>
-        </div>
-      </div>
-
-      <div className="hud-offtrack" ref={offRef}>OFF TRACK</div>
-
-      <Speedo />
-
-      <div className="hud-hints">
-        <kbd>WASD</kbd> drive&nbsp;&nbsp; <kbd>Space</kbd> handbrake&nbsp;&nbsp; <kbd>R</kbd> reset&nbsp;&nbsp;
-        {FREE_ROAM && <><kbd>L</kbd> map lap&nbsp;&nbsp;</>} <kbd>Esc</kbd> menu
-      </div>
-
-      {FREE_ROAM && (
-        <div
-          ref={posRef}
-          style={{
-            position: 'absolute', top: 64, left: 14, font: '600 12px ui-monospace, monospace',
-            letterSpacing: '0.5px', color: '#9fd9c0', background: 'rgba(8,11,16,0.55)',
-            padding: '4px 8px', borderRadius: 6, pointerEvents: 'none', whiteSpace: 'nowrap',
-          }}
-        >
-          X 0   Z 0   Y 0
+      {mode === 'race' && (
+        <div className="tower">
+          <div className="tower-head">
+            <span><b ref={ref('place')}>6</b><small>/6</small></span>
+            <span>LAP <b>{Math.min(lap + 1, laps)}</b><small>/{laps}</small></span>
+          </div>
+          {[0, 1, 2, 3, 4, 5].map((i) => (
+            <div key={i} ref={ref('row' + i)}><em>{i + 1}</em><i /><span /><u /></div>
+          ))}
         </div>
       )}
 
+      <div className="clock">
+        <div className="cur" ref={ref('time')}>0:00.00</div>
+        <div className="delta" ref={ref('delta')} />
+        <div className="row">
+          <span>LAST <b>{lastLap != null ? formatTime(lastLap, true) : '—'}</b></span>
+          <span>BEST <b className="pb">{bestLap != null ? formatTime(bestLap, true) : '—'}</b></span>
+        </div>
+      </div>
+
+      <div className="warn" ref={ref('warn')} />
+      <Speedo />
+
       {toast && (
-        <div className={'toast show' + (toast.pb ? ' pb' : '')}>
-          <div className="t1">{toast.pb ? 'NEW BEST · LAP ' + toast.n : 'LAP ' + toast.n}</div>
+        <div className={'toast' + (toast.pb ? ' pb' : '')}>
+          <div className="t1">{!toast.valid ? 'OFF TRACK · NOT COUNTED' : toast.medal ? toast.medal.label + ' LAP' : toast.pb ? 'NEW BEST LAP' : 'LAP ' + toast.lap}</div>
           <div className="t2">{formatTime(toast.time, true)}</div>
         </div>
       )}
